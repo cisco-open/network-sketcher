@@ -510,13 +510,6 @@ class  nsm_l3_diagram_create():
 
     def l3_area_create(self, target_folder_name, action_type,offset_x ,offset_y):
         #print('--- l3_area_create -',action_type,' - ',target_folder_name,'---')
-        import os as _os
-        if _os.environ.get('NS_DEBUG_L3', '0') == '1':
-            try:
-                with open('c:/work_local/dbg_outline.txt', 'a', encoding='utf-8') as _f:
-                    _f.write(f'[START] l3_area_create {target_folder_name} {action_type}\n')
-            except OSError:
-                pass
         t0 = _ts()
 
         ### add for y-grid optimize at ve 2.4.1
