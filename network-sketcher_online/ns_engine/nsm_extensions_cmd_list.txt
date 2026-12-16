@@ -1464,6 +1464,7 @@ File: C:\work\[L2_DIAGRAM]AllAreas_test.svg
 
 [Tips]
 * For per_area, the output filename is [L2_DIAGRAM]area_name_master_file_name.pptx (or .svg)
+* In the filename, the characters \ / * ? : " < > | of area_name are replaced with -, and leading or trailing dots and spaces are removed (the same as the L1/L3 per-area files)
 * For all_areas, the output filename is [L2_DIAGRAM]AllAreas_master_file_name.svg
 * If the output file already exists, it will be overwritten
 * PPTX output is not supported for --type all_areas (use --format svg)

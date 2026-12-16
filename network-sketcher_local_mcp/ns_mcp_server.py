@@ -1422,6 +1422,8 @@ async def export_diagram(master: str, layer: str, format: str = 'svg',
                     (file: '[L3_DIAGRAM]PerArea_<basename>_<area>.svg').
                   - L2 generates that area's diagram
                     (file: '[L2_DIAGRAM]<area>_<basename>.svg' or .pptx).
+                In these filenames <area> has backslash and / * ? : " < > |
+                replaced with '-' and leading/trailing dots and spaces removed.
                 area is only honored together with format='svg' for L1/L3
                 (the engine's PPTX path always produces an all-areas pptx);
                 L2 accepts area for both formats. Unknown area names are

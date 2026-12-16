@@ -641,7 +641,7 @@ class ns_cli_run():
                 self.comboATTR_1_1 = MockCombo(attribute_title_list[0] if attribute_title_list else '')
 
                 self.click_value = 'L2-3-2'
-                output_pptx = os.path.join(iDir, '[L2_DIAGRAM]' + target_area + '_' + basename_clean + '.pptx')
+                output_pptx = os.path.join(iDir, '[L2_DIAGRAM]' + ns_def.safe_area_for_filename(target_area) + '_' + basename_clean + '.pptx')
                 self.outFileTxt_L2_3_4_1.insert(tk.END, output_pptx)
                 self.outFileTxt_2_1.insert(tk.END, output_pptx)
                 self.output_ppt_file = output_pptx

@@ -1433,6 +1433,7 @@ File: C:\work\[L2_DIAGRAM]Office_test.pptx<br>
 
 [Tips]
 * The output filename is automatically generated as [L2_DIAGRAM]area_name_master_file_name.pptx
+* In the filename, the characters \ / * ? : " < > | of area_name are replaced with -, and leading or trailing dots and spaces are removed
 * If the output file already exists, it will be overwritten
 * To export diagrams for all areas, run the command for each area individually
 

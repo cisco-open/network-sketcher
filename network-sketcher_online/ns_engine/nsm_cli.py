@@ -752,8 +752,8 @@ class ns_cli_run():
                 self.click_value = 'L2-3-2'
                 # Use 'AllAreas' as the filename infix when --type all_areas is
                 # selected (matches the L1/L3 AllAreas naming convention). The
-                # per-area path keeps the original `<area>` infix.
-                output_pptx_area_label = 'AllAreas' if l2_type == 'all_areas' else target_area
+                # per-area path uses the filename-safe area name, like L1/L3.
+                output_pptx_area_label = 'AllAreas' if l2_type == 'all_areas' else _safe_area_for_filename(target_area)
                 output_pptx = os.path.join(iDir, '[L2_DIAGRAM]' + output_pptx_area_label + '_' + basename_clean + '.pptx')
                 self.outFileTxt_L2_3_4_1.insert(tk.END, output_pptx)
                 self.outFileTxt_2_1.insert(tk.END, output_pptx)
@@ -777,7 +777,7 @@ class ns_cli_run():
                     return ([f'[ERROR] --type all_areas requires --format svg (PPTX is not supported).'])
 
                 if output_format == 'svg':
-                    output_svg_area_label = 'AllAreas' if l2_type == 'all_areas' else target_area
+                    output_svg_area_label = 'AllAreas' if l2_type == 'all_areas' else _safe_area_for_filename(target_area)
                     output_svg = os.path.join(iDir, '[L2_DIAGRAM]' + output_svg_area_label + '_' + basename_clean + '.svg')
                     self.output_svg_file = output_svg
                     self.output_format = 'svg'
@@ -1105,16 +1105,6 @@ class ns_cli_run():
                     if target_area not in area_list:
                         return ([f'[ERROR] Area "{target_area}" not found. Available areas: {", ".join(area_list)}'])
 
-                # Sanitize area name for the subset of filenames that are
-                # produced by the SVG renderers (L1/L3 PerArea path); L2 keeps
-                # the raw area string. _safe_area mirrors
-                # ns_web_start._safe_area_for_filename().
-                import re as _re
-                def _safe_area(name):
-                    safe = _re.sub(r'[\\/*?:"<>|]', '-', str(name))
-                    safe = safe.strip('. ')
-                    return safe or 'Area'
-
                 if combined_type == 'all_areas':
                     layer_filenames = {
                         'l1': f'[L1_DIAGRAM]AllAreasTag_{basename_clean}.svg',
@@ -1129,12 +1119,10 @@ class ns_cli_run():
                         'l3': ['export', 'l3_diagram', '--type', 'all_areas', '--format', 'svg'],
                     }
                 else:
-                    safe = _safe_area(target_area)
+                    safe = _safe_area_for_filename(target_area)
                     layer_filenames = {
                         'l1': f'[L1_DIAGRAM]PerAreaTag_{basename_clean}_{safe}.svg',
-                        # L2 PerArea uses the raw area name (matches Online
-                        # convention from _find_svgs_for_cell 'l2_area_<area>').
-                        'l2': f'[L2_DIAGRAM]{target_area}_{basename_clean}.svg',
+                        'l2': f'[L2_DIAGRAM]{safe}_{basename_clean}.svg',
                         'l3': f'[L3_DIAGRAM]PerArea_{basename_clean}_{safe}.svg',
                     }
                     combined_filename = f'[L1L2L3_DIAGRAM]{safe}_{basename_clean}.html'
@@ -10603,6 +10591,15 @@ def get_next_arg(argv_array, target):
         return argv_array[index + 1]
     except (ValueError, IndexError):
         return None
+
+
+def _safe_area_for_filename(name):
+    '''Area name as used in per-area output filenames of every layer.
+    Same as ns_web_start._safe_area_for_filename() and the L1/L3 SVG renderers.'''
+    import re
+    safe = re.sub(r'[\\/*?:"<>|]', '-', str(name))
+    safe = safe.strip('. ')
+    return safe or 'Area'
 
 
 def _resolve_l3_render_quality(argv_array):

@@ -114,6 +114,13 @@ def return_os_slash():
         slash_type = '/'
     return (slash_type)
 
+def safe_area_for_filename(name):
+    '''Area name as used in per-area output filenames (same rule as the Online edition).'''
+    import re
+    safe = re.sub(r'[\\/*?:"<>|]', '-', str(name))
+    safe = safe.strip('. ')
+    return safe or 'Area'
+
 def get_backup_filename(full_filepath):
     now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
     yyyymmddhhss = str(now.strftime('%Y%m%d%H%M%S'))

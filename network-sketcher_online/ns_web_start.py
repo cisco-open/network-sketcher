@@ -1663,8 +1663,8 @@ def _svg_name_parts(cell_id):
         area = cell_id[len('l3_per_area_'):]
         return '[L3_DIAGRAM]PerArea_', '_' + _safe_area_for_filename(area)
     if cell_id.startswith('l2_area_'):
-        # L2 per-area keeps the raw area name (not the filename-safe form).
-        return '[L2_DIAGRAM]' + cell_id[len('l2_area_'):] + '_', ''
+        area = cell_id[len('l2_area_'):]
+        return '[L2_DIAGRAM]' + _safe_area_for_filename(area) + '_', ''
     return None
 
 
@@ -1680,7 +1680,7 @@ def _find_svgs_for_cell(work_dir, cell_id, file_list=None, basename=None):
       l1_per_area_<area>      → [L1_DIAGRAM]PerAreaTag_*_<safe_area>.svg (per-area file)
       l3_all                  → [L3_DIAGRAM]AllAreas_ (single file)
       l3_per_area_<area>      → [L3_DIAGRAM]PerArea_*_<safe_area>.svg (per-area file)
-      l2_area_<area>          → [L2_DIAGRAM]<area>_ (single file)
+      l2_area_<area>          → [L2_DIAGRAM]<safe_area>_ (single file)
       l2_all                  → [L2_DIAGRAM]AllAreas_ (single file)
 
     When ``basename`` is given and a candidate matches that master exactly,
@@ -4910,7 +4910,7 @@ def download_all(job_id):
         (['export', 'l3_diagram', '--type', 'per_area', '--area', area_arg],
          f'[L3_DIAGRAM]PerArea_{basename}_{safe_area}.svg'),
         (['export', 'l2_diagram', '--area', area_arg],
-         f'[L2_DIAGRAM]{area_arg}_{basename}.svg'),
+         f'[L2_DIAGRAM]{safe_area}_{basename}.svg'),
     ]:
         svg_path = _ensure_via_cli(cli_args_extra, expected_filename)
         if svg_path:
@@ -6779,7 +6779,7 @@ function _cmdRefFeedback(msg) {
                 items.push({
                     id: 'l2_' + currentAreas[i], type: 'l2',
                     label: 'L2 Diagram (' + currentAreas[i] + ')',
-                    filename: '[L2_DIAGRAM]' + currentAreas[i] + '_' + currentBasename + diagExt,
+                    filename: '[L2_DIAGRAM]' + safeAreaForFilename(currentAreas[i]) + '_' + currentBasename + diagExt,
                     icon: 'L2', area: currentAreas[i],
                     estSec: estimateSeconds('l2_diagram', currentDeviceCount, numAreas)
                 });
@@ -7245,7 +7245,7 @@ function _cmdRefFeedback(msg) {
                             svgExactPrefix = '[L3_DIAGRAM]AllAreas_';
                         } else if (svgStep === 'l2_preview_svg') {
                             svgPrefix = '[L2_DIAGRAM]';
-                            svgExactPrefix = svgArea ? '[L2_DIAGRAM]' + svgArea + '_' : null;
+                            svgExactPrefix = svgArea ? '[L2_DIAGRAM]' + safeAreaForFilename(svgArea) + '_' : null;
                         } else if (svgStep === 'l1_preview_svg') {
                             svgPrefix = '[L1_DIAGRAM]';
                             svgExactPrefix = '[L1_DIAGRAM]AllAreasTag_';
@@ -7936,6 +7936,11 @@ function _cmdRefFeedback(msg) {
     }
     function escapeAttr(text) {
         return text.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+    // Area name as it appears in per-area output filenames (same as _safe_area_for_filename on the server).
+    function safeAreaForFilename(name) {
+        var safe = String(name).replace(/[\\\/*?:"<>|]/g, '-').replace(/^[. ]+|[. ]+$/g, '');
+        return safe || 'Area';
     }
     function svgThumbRetry(img) {
         // If currently showing a data URI, fall back to /svg_raw/ URL immediately.
