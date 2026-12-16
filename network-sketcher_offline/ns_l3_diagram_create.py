@@ -767,6 +767,10 @@ class  ns_l3_diagram_create():
 
             self.title_only_slide_layout = self.active_ppt.slide_layouts[5]
             self.slide = self.active_ppt.slides.add_slide(self.title_only_slide_layout)
+            # A large L3 diagram has tens of thousands of shapes. Number new shapes up from
+            # the last id instead of searching the slide for the highest id each time; this
+            # gives the same ids because shapes on this slide are only added or moved.
+            self.slide.shapes.turbo_add_enabled = True
             self.slide.shapes.title.left = Inches(0.0)
             self.slide.shapes.title.top = Inches(0.0)
             self.slide.shapes.title.width = Inches(10.0)
@@ -3517,13 +3521,16 @@ def _restore_state_and_rerender(self):
 
 
 def get_shape_width_if_array(self,device_name):
+    if getattr(self, '_tag_lookup_source', None) is not self.position_line_tuple:
+        self._tag_lookup = ns_def.build_tag_name_lookup(self.position_line_tuple)
+        self._tag_lookup_source = self.position_line_tuple
     #get if array
     tmp_up_array = []
     tmp_down_array = []
     full_ip_address_width_array = []
     for tmp_up_down_l3if_array in self.up_down_l3if_array[0]:
         if device_name == tmp_up_down_l3if_array[0]:
-            tmp_return = ns_def.get_tag_name_from_full_name(device_name, tmp_up_down_l3if_array[1], self.position_line_tuple)
+            tmp_return = ns_def.get_tag_name_from_lookup(device_name, tmp_up_down_l3if_array[1], self.position_line_tuple, self._tag_lookup)
             if tmp_return == '_NO_MATCH_':
                 tmp_if_array = ns_def.adjust_portname(tmp_up_down_l3if_array[1])
                 tmp_up_array.append([tmp_up_down_l3if_array[1],str(tmp_if_array[0] + ' ' + tmp_if_array[2]).replace('  ',' ')])
@@ -3532,7 +3539,7 @@ def get_shape_width_if_array(self,device_name):
 
     for tmp_up_down_l3if_array in self.up_down_l3if_array[1]:
         if device_name == tmp_up_down_l3if_array[0]:
-            tmp_return = ns_def.get_tag_name_from_full_name(device_name, tmp_up_down_l3if_array[1], self.position_line_tuple)
+            tmp_return = ns_def.get_tag_name_from_lookup(device_name, tmp_up_down_l3if_array[1], self.position_line_tuple, self._tag_lookup)
             if tmp_return == '_NO_MATCH_':
                 tmp_if_array = ns_def.adjust_portname(tmp_up_down_l3if_array[1])
                 tmp_down_array.append([tmp_up_down_l3if_array[1],str(tmp_if_array[0] + ' ' + tmp_if_array[2]).replace('  ',' ')])

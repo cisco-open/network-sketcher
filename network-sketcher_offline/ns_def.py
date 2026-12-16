@@ -16,6 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 '''
 
+import collections
 import tkinter as tk ,tkinter.ttk as ttk,tkinter.filedialog, tkinter.messagebox
 import sys, os, shutil , unicodedata,subprocess,datetime,random
 import openpyxl
@@ -1679,6 +1680,41 @@ def get_tag_name_from_full_name(target_device_name,full_if_name,position_line_tu
                     return (tmp_tag)
     return ('_NO_MATCH_')
 
+def build_tag_name_lookup(position_line_tuple):
+    '''Index for get_tag_name_from_full_name, built once: (lookup, devices_to_scan).
+    lookup[(device, full_if_name)] is the tag get_tag_name_from_full_name returns.
+    A device with a row that function would fail on is in devices_to_scan, and is
+    left to get_tag_name_from_full_name. devices_to_scan is None when every device is.'''
+    lookup = {}
+    devices_to_scan = set()
+    for tmp_key in position_line_tuple:
+        if tmp_key[0] == 1 or tmp_key[0] == 2 or (tmp_key[1] != 1 and tmp_key[1] != 2):
+            continue
+        offset_column = 0 if tmp_key[1] == 1 else 1
+        device_name = position_line_tuple[tmp_key[0], tmp_key[1]]
+        try:
+            tmp_tag = position_line_tuple[tmp_key[0], 3 + offset_column]
+            idx = tmp_tag.find(' ')
+            modify_if_name = position_line_tuple[tmp_key[0], 13 + offset_column * 4] + ' ' + tmp_tag[idx + 1:]
+            lookup.setdefault((device_name, modify_if_name), tmp_tag)
+        except Exception:
+            try:
+                devices_to_scan.add(device_name)
+            except TypeError:
+                return (lookup, None)
+    return (lookup, devices_to_scan)
+
+def get_tag_name_from_lookup(target_device_name, full_if_name, position_line_tuple, tag_lookup):
+    '''Same answer as get_tag_name_from_full_name, using build_tag_name_lookup's index.'''
+    lookup, devices_to_scan = tag_lookup
+    if devices_to_scan is not None:
+        try:
+            if target_device_name not in devices_to_scan:
+                return lookup.get((target_device_name, full_if_name), '_NO_MATCH_')
+        except TypeError:
+            pass
+    return get_tag_name_from_full_name(target_device_name, full_if_name, position_line_tuple)
+
 def get_full_name_from_tag_name(target_device_name,tag_if_name,position_line_tuple): # Input 'GE 0/6' Output 'GigabitEthernet 0/6' using self.position_line_tuple
     #print(target_device_name,full_if_name,position_line_tuple)
     for tmp_position_line_tuple in position_line_tuple:
@@ -1830,6 +1866,35 @@ def check_file_locked(file_path):
     except PermissionError:
         return True
 
+def _unique_key(x):
+    '''Hashable stand-in for x that is equal exactly when the values are equal.'''
+    if isinstance(x, list):
+        return ('list', tuple(_unique_key(i) for i in x))
+    if isinstance(x, tuple):
+        return ('tuple', tuple(_unique_key(i) for i in x))
+    return x
+
+
+def _opposite_if_index(position_line_tuple):
+    '''Answers of get_l2_broadcast_domains.get_opposite_if in its search order: (index, complete).
+    Building stops at the first row that search could fail on; complete is False then,
+    and ports not in index are searched as before.'''
+    index = {}
+    try:
+        for tmp_position_line_tuple in position_line_tuple:
+            row = tmp_position_line_tuple[0]
+            if row != 1 and row != 2:
+                tmp_if_name_1 = str(position_line_tuple[row, 13]) + ' ' + split_portname(position_line_tuple[row, 3])[1]
+                tmp_if_name_2 = str(position_line_tuple[row, 17]) + ' ' + split_portname(position_line_tuple[row, 4])[1]
+                if tmp_position_line_tuple[1] == 1:
+                    index.setdefault((position_line_tuple[tmp_position_line_tuple], tmp_if_name_1), (position_line_tuple[row, 2], tmp_if_name_2))
+                if tmp_position_line_tuple[1] == 2:
+                    index.setdefault((position_line_tuple[tmp_position_line_tuple], tmp_if_name_2), (position_line_tuple[row, 1], tmp_if_name_1))
+    except Exception:
+        return (index, False)
+    return (index, True)
+
+
 class  get_l2_broadcast_domains():
     def run(self,excel_maseter_file):
         #print('--- get_l2_broadcast_domains ---')
@@ -1915,25 +1980,32 @@ class  get_l2_broadcast_domains():
                 self._port_l3vport_untag.add((_row[1], _row[3]))
         for _key in self._port_l2seg_index:
             self._port_l2seg_index[_key] = l2seg.normalize_port_segments(self._port_l2seg_index[_key])[0]
+        # A trunk can carry thousands of VLANs, so look segment names up by base
+        # name instead of searching the port's list on every call.
+        self._port_l2seg_by_base = {}
+        self._port_has_untag = set()
+        for _key, _names in self._port_l2seg_index.items():
+            _by_base = {}
+            for _name in _names:
+                _by_base.setdefault(l2seg.base_name(_name), _name)
+                if l2seg.is_untag(_name):
+                    self._port_has_untag.add(_key)
+            self._port_l2seg_by_base[_key] = _by_base
         l2seg.canonicalize_l2_cells([tmp_new_l2_table_array[1] for tmp_new_l2_table_array in self.new_l2_table_array])
 
         # GET L2 Segment name of each device
+        _l2_rows_by_device = {}
+        for tmp_new_l2_table_array in self.new_l2_table_array:
+            if tmp_new_l2_table_array[1][6] != '':
+                _l2_rows_by_device.setdefault(tmp_new_l2_table_array[1][1], []).append(tmp_new_l2_table_array)
+
         self.device_unique_l2name_array = []
-
         for tmp_all_shape_list_array in self.all_shape_list_array:
-            unique_l2name_array = []
-            for tmp_new_l2_table_array in self.new_l2_table_array:
-                if tmp_new_l2_table_array[1][6] != '' and tmp_new_l2_table_array[1][1] == tmp_all_shape_list_array:
-                    tmp_l2seg = []
-                    for tmp_char in tmp_new_l2_table_array[1][6].split(','):
-                        tmp_char = tmp_char.replace(' ','') #[Temporary setting] replace ' ' to '' in l2 segment name
-                        tmp_l2seg.append(tmp_char.strip())
-                        for tmp_tmp_char in tmp_l2seg:
-                            if tmp_tmp_char not in unique_l2name_array and tmp_new_l2_table_array[1][1] == tmp_all_shape_list_array:
-                                unique_l2name_array.append(tmp_tmp_char)
-
-            unique_l2name_array.sort()
-            self.device_unique_l2name_array.append([tmp_all_shape_list_array,unique_l2name_array])
+            unique_l2name_set = set()
+            for tmp_new_l2_table_array in _l2_rows_by_device.get(tmp_all_shape_list_array, []):
+                for tmp_char in tmp_new_l2_table_array[1][6].split(','):
+                    unique_l2name_set.add(tmp_char.replace(' ','').strip()) #[Temporary setting] replace ' ' to '' in l2 segment name
+            self.device_unique_l2name_array.append([tmp_all_shape_list_array, sorted(unique_l2name_set)])
 
         #print('--- device_unique_l2name_array ---')
         #print(self.device_unique_l2name_array)
@@ -1984,6 +2056,19 @@ class  get_l2_broadcast_domains():
 
             self.update_l2_table_array.append(tmp_new_l2_table_array)
 
+        # Answers of get_l2seg_count_on_if and get_opposite_if, each with the table it
+        # was built from; without them those search the tables as before.
+        try:
+            _l2seg_count = {}
+            for _row in self.update_l2_table_array:
+                _key = (_row[1], _row[3])
+                if _key not in _l2seg_count:
+                    _l2seg_count[_key] = len(_row[6].split(',')) if _row[6] != '' else 0
+            self._l2seg_count_by_port = (self.update_l2_table_array, _l2seg_count)
+        except Exception:
+            self._l2seg_count_by_port = None
+        self._opposite_if_by_port = (self.position_line_tuple,) + _opposite_if_index(self.position_line_tuple)
+
         #print('--- self.update_l2_table_array ---')
         #print(self.update_l2_table_array)
 
@@ -2008,84 +2093,83 @@ class  get_l2_broadcast_domains():
         l2_broadcast_group_array = []
 
         ### make l2_broadcast_group_array using device_l2_boradcast_domain_array ###
-        #print('### make l2_broadcast_group_array using device_l2_boradcast_domain_array ###')
+        # Lookups by (device, port), each in the order of the list it comes from.
+        _bd_by_port = {}
+        for _sl in device_l2_boradcast_domain_array:
+            for _bd in _sl:
+                if _bd:
+                    for _port in dict.fromkeys(_if[1] for _if in _bd[3]):
+                        _bd_by_port.setdefault((_bd[1], _port), []).append(_bd)
+        _l3vport_by_port = {}
+        for _entry in device_l2_directly_l3vport_array:
+            _l3vport_by_port.setdefault((_entry[0], _entry[2][2]), []).append(_entry)
+        _other_by_port = {}
+        for _entry in device_l2_other_array:
+            _other_by_port.setdefault((_entry[0], _entry[2][2]), []).append(_entry)
+        _bd_by_link_segment = {}
+
+        def _connected_bds(opp_device, opp_port, local_name):
+            # Broadcast domains on the opposite port whose segment connects to
+            # local_name (l2seg.segments_connect): untagged with untagged, or
+            # the same tagged name.
+            key = (opp_device, opp_port)
+            groups = _bd_by_link_segment.get(key)
+            if groups is None:
+                untagged, tagged = [], {}
+                for _bd in _bd_by_port.get(key, []):
+                    _name = get_l2_broadcast_domains.get_port_l2seg_name(self, opp_device, opp_port, _bd[2])
+                    if l2seg.is_untag(_name):
+                        untagged.append(_bd)
+                    else:
+                        tagged.setdefault(_name, []).append(_bd)
+                groups = _bd_by_link_segment[key] = (untagged, tagged)
+            return groups[0] if l2seg.is_untag(local_name) else groups[1].get(local_name, [])
+
         for tmp_device_l2_boradcast_domain_array in device_l2_boradcast_domain_array:
-            #print('##### tmp_device_l2_boradcast_domain_array',tmp_device_l2_boradcast_domain_array)
-            if tmp_device_l2_boradcast_domain_array != []:
-                for kyuusai_device_l2_boradcast_domain_array in tmp_device_l2_boradcast_domain_array:
-                    tmp_l2_broadcast_group_array = []
-                    tmp_l2_broadcast_group_array.append(kyuusai_device_l2_boradcast_domain_array[0])
-                    #print('##### kyuusai_device_l2_boradcast_domain_array ', kyuusai_device_l2_boradcast_domain_array)
-                    for tmp_tmp_device_l2_boradcast_domain_array in kyuusai_device_l2_boradcast_domain_array[3]:
-                        ### check per physical if ###
-                        #print('     >tmp_tmp_device_l2_boradcast_domain_array ',tmp_tmp_device_l2_boradcast_domain_array)
-                        if 'L2IF' in tmp_tmp_device_l2_boradcast_domain_array[0] or 'L3IF' in tmp_tmp_device_l2_boradcast_domain_array[0]:
-                            ### check ####  device_l2_boradcast_domain_array  -> device_l2_boradcast_domain_array
-                            #print('### per IFs###', tmp_device_l2_boradcast_domain_array[0][0], tmp_device_l2_boradcast_domain_array[0][1], tmp_device_l2_boradcast_domain_array[0][2], tmp_tmp_device_l2_boradcast_domain_array)
-                            device_name = tmp_device_l2_boradcast_domain_array[0][1]
-                            if_name = tmp_tmp_device_l2_boradcast_domain_array[1]
-                            tmp_opposite_if_array = get_l2_broadcast_domains.get_opposite_if(self,device_name,if_name)
-                            #print('          + device_name,if_name -> ', device_name,if_name ,'    +++tmp_oppsite_if_array -> ',tmp_opposite_if_array)
+            if tmp_device_l2_boradcast_domain_array == []:
+                continue
+            device_name = tmp_device_l2_boradcast_domain_array[0][1]
+            for kyuusai_device_l2_boradcast_domain_array in tmp_device_l2_boradcast_domain_array:
+                tmp_l2_broadcast_group_array = [kyuusai_device_l2_boradcast_domain_array[0]]
+                for tmp_tmp_device_l2_boradcast_domain_array in kyuusai_device_l2_boradcast_domain_array[3]:
+                    ### check per physical if ###
+                    if 'L2IF' not in tmp_tmp_device_l2_boradcast_domain_array[0] and 'L3IF' not in tmp_tmp_device_l2_boradcast_domain_array[0]:
+                        continue
+                    if_name = tmp_tmp_device_l2_boradcast_domain_array[1]
+                    tmp_opposite_if_array = get_l2_broadcast_domains.get_opposite_if(self, device_name, if_name)
+                    if tmp_opposite_if_array is None or len(tmp_opposite_if_array) < 2:
+                        continue
+                    opp_key = (tmp_opposite_if_array[0], tmp_opposite_if_array[1])
+                    local_name = get_l2_broadcast_domains.get_port_l2seg_name(self, device_name, if_name, kyuusai_device_l2_boradcast_domain_array[2])
 
-                            if tmp_opposite_if_array is None or len(tmp_opposite_if_array) < 2:
-                                continue
+                    ### device_l2_boradcast_domain_array -> device_l2_boradcast_domain_array
+                    for _bd in _connected_bds(opp_key[0], opp_key[1], local_name):
+                        tmp_l2_broadcast_group_array.append(_bd[0])
 
-                            #bug fix at ve 2.5.1b
-                            now2_device_l2_boradcast_domain_array = []
-                            for sublist in device_l2_boradcast_domain_array:
-                                now2_device_l2_boradcast_domain_array.extend(sublist)
+                    ### device_l2_boradcast_domain_array -> device_l2_directly_l3vport_array
+                    for tmp_device_l2_directly_l3vport_array in _l3vport_by_port.get(opp_key, []):
+                        if l2seg.segments_connect(local_name, tmp_device_l2_directly_l3vport_array[1]):
+                            tmp_l2_broadcast_group_array.append(tmp_device_l2_directly_l3vport_array[2][0])
+                            break
+                        '''Kyuusai a one-L2_SEG if connect to a one-L2_oneL3 if'''
+                        if get_l2_broadcast_domains.port_has_untag(self, device_name, if_name):
+                            tmp_no_l2seg_match = l2seg.is_untag(local_name)
+                        else:
+                            tmp_no_l2seg_match = get_l2_broadcast_domains.get_l2seg_count_on_if(self, device_name, if_name) == 1
+                        if tmp_no_l2seg_match and tmp_device_l2_directly_l3vport_array[1] == '__NO_L2SEG__':
+                            tmp_l2_broadcast_group_array.append(tmp_device_l2_directly_l3vport_array[2][0])
+                            break
 
-                            # bug fix at ve 2.5.1b
-                            for now_device_l2_boradcast_domain_array in now2_device_l2_boradcast_domain_array:
-                                if now_device_l2_boradcast_domain_array != []:
-                                    #print(now_device_l2_boradcast_domain_array)
-                                    if now_device_l2_boradcast_domain_array[1] == tmp_opposite_if_array[0]:
-                                        for now_now_device_l2_boradcast_domain_array in now_device_l2_boradcast_domain_array[3]:
-                                            #print(now_now_device_l2_boradcast_domain_array[1] , tmp_opposite_if_array[1] , now_device_l2_boradcast_domain_array[2] , kyuusai_device_l2_boradcast_domain_array[2])
-                                            if now_now_device_l2_boradcast_domain_array[1] == tmp_opposite_if_array[1] and l2seg.segments_connect(get_l2_broadcast_domains.get_port_l2seg_name(self, device_name, if_name, kyuusai_device_l2_boradcast_domain_array[2]), get_l2_broadcast_domains.get_port_l2seg_name(self, tmp_opposite_if_array[0], tmp_opposite_if_array[1], now_device_l2_boradcast_domain_array[2])):
-                                                #print('               *MATCH OPPO L2***',now_device_l2_boradcast_domain_array[2],now_device_l2_boradcast_domain_array[0])
-                                                tmp_l2_broadcast_group_array.append(now_device_l2_boradcast_domain_array[0])
-                                                break
+                    ### device_l2_boradcast_domain_array -> device_l2_other_array (first match only)
+                    _others = _other_by_port.get(opp_key)
+                    if _others:
+                        tmp_device_l2_other_array = _others[0]
+                        if not (tmp_device_l2_other_array[1] == '__EDGE_L3__'
+                                and get_l2_broadcast_domains.port_has_untag(self, device_name, if_name)
+                                and not l2seg.is_untag(local_name)):
+                            tmp_l2_broadcast_group_array.append(tmp_device_l2_other_array[2][0])
 
-                                                '''Kyuusai a one-L2_SEG if connect to a one-L2_SEG if with difference name'''
-                                                tmp_num_1 = get_l2_broadcast_domains.get_l2seg_count_on_if(self,device_name,if_name)
-                                                tmp_num_2 = get_l2_broadcast_domains.get_l2seg_count_on_if(self,tmp_opposite_if_array[0],tmp_opposite_if_array[1])
-                                                #print(tmp_num_1,tmp_num_2,now_now_device_l2_boradcast_domain_array[1] , tmp_opposite_if_array[1] )
-                                                if tmp_num_1 == 1 and tmp_num_2 == 1 and tmp_device_l2_boradcast_domain_array[0][2] != now_now_device_l2_boradcast_domain_array[2] and now_now_device_l2_boradcast_domain_array[1]  == tmp_opposite_if_array[1]:
-                                                    #print('               *MATCH a one-L2_SEG if connect to a one-L2_SEG if with difference name***',tmp_device_l2_boradcast_domain_array[0][2],now_now_device_l2_boradcast_domain_array[2])
-                                                    tmp_l2_broadcast_group_array.append(kyuusai_now_device_l2_boradcast_domain_array[0] )
-
-                            ### check ####  device_l2_boradcast_domain_array  -> device_l2_directly_l3vport_array
-                            for tmp_device_l2_directly_l3vport_array in device_l2_directly_l3vport_array:
-                                #print(kyuusai_device_l2_boradcast_domain_array[1] , tmp_device_l2_directly_l3vport_array[0], tmp_device_l2_directly_l3vport_array[2][2],tmp_opposite_if_array[1] )
-                                if tmp_device_l2_directly_l3vport_array[2][2] == tmp_opposite_if_array[1] and tmp_device_l2_directly_l3vport_array[0] == tmp_opposite_if_array[0]:
-                                    if l2seg.segments_connect(get_l2_broadcast_domains.get_port_l2seg_name(self, device_name, if_name, kyuusai_device_l2_boradcast_domain_array[2]), tmp_device_l2_directly_l3vport_array[1]):
-                                        #print('   *MATCH OPPO l2_directly_l3vport***', kyuusai_device_l2_boradcast_domain_array[2])
-                                        tmp_l2_broadcast_group_array.append(tmp_device_l2_directly_l3vport_array[2][0])
-                                        break
-
-                                    '''Kyuusai a one-L2_SEG if connect to a one-L2_oneL3 if'''
-                                    if get_l2_broadcast_domains.port_has_untag(self, device_name, if_name):
-                                        tmp_no_l2seg_match = l2seg.is_untag(get_l2_broadcast_domains.get_port_l2seg_name(self, device_name, if_name, kyuusai_device_l2_boradcast_domain_array[2]))
-                                    else:
-                                        tmp_no_l2seg_match = get_l2_broadcast_domains.get_l2seg_count_on_if(self, device_name, if_name) == 1
-                                    if tmp_no_l2seg_match and tmp_device_l2_directly_l3vport_array[1] == '__NO_L2SEG__':
-                                        #print('               *MATCH a one-L2_SEG if connect to a one-L2_oneL3 if***', tmp_device_l2_directly_l3vport_array[0],tmp_device_l2_directly_l3vport_array[2][3])
-                                        tmp_l2_broadcast_group_array.append(tmp_device_l2_directly_l3vport_array[2][0])
-                                        break
-
-                            ### check ####  device_l2_boradcast_domain_array  -> device_l2_other_array
-                            for tmp_device_l2_other_array in device_l2_other_array:
-                                if tmp_device_l2_other_array[2][2] == tmp_opposite_if_array[1] and tmp_device_l2_other_array[0] == tmp_opposite_if_array[0]:
-                                    #print('               *MATCH device_l2_boradcast_domain_array  -> device_l2_other_array', tmp_opposite_if_array,tmp_device_l2_other_array[2][0])
-                                    if tmp_device_l2_other_array[1] == '__EDGE_L3__' and get_l2_broadcast_domains.port_has_untag(self, device_name, if_name) and not l2seg.is_untag(get_l2_broadcast_domains.get_port_l2seg_name(self, device_name, if_name, kyuusai_device_l2_boradcast_domain_array[2])):
-                                        break
-                                    tmp_l2_broadcast_group_array.append(tmp_device_l2_other_array[2][0] )
-                                    break
-
-
-                    #print('--- list(set(tmp_l2_broadcast_group_array)) ---  ',sorted(list(set(tmp_l2_broadcast_group_array))))
-                    l2_broadcast_group_array.append(sorted(list(set(tmp_l2_broadcast_group_array))))
+                l2_broadcast_group_array.append(sorted(list(set(tmp_l2_broadcast_group_array))))
         #print('--- 1st, l2_broadcast_group_array ---')
         #print(get_l2_broadcast_domains.get_unique_list(l2_broadcast_group_array))
 
@@ -2096,13 +2180,11 @@ class  get_l2_broadcast_domains():
         l2_broadcast_group_array_2nd = []
         l2name_count_array = []
         l2seg_name_virtual_port_array = []
+        _l2name_count = collections.Counter(
+            (_entry[0], _entry[2][2]) for _entry in device_l2_directly_l3vport_array)
         for tmp_device_l2_directly_l3vport_array in device_l2_directly_l3vport_array:
-            #print(tmp_device_l2_directly_l3vport_array)
-            tmp_l2name_count = 0
-            for tmp_tmp_device_l2_directly_l3vport_array in device_l2_directly_l3vport_array:
-                if tmp_device_l2_directly_l3vport_array[0] == tmp_tmp_device_l2_directly_l3vport_array[0] and tmp_device_l2_directly_l3vport_array[2][2] == tmp_tmp_device_l2_directly_l3vport_array[2][2] :
-                    tmp_l2name_count += 1
-            l2name_count_array.append([tmp_device_l2_directly_l3vport_array[0],tmp_device_l2_directly_l3vport_array[2][2],tmp_l2name_count])
+            _key = (tmp_device_l2_directly_l3vport_array[0], tmp_device_l2_directly_l3vport_array[2][2])
+            l2name_count_array.append([_key[0], _key[1], _l2name_count[_key]])
 
         #print('###l2name_count_array')
         #print(l2name_count_array)
@@ -2118,24 +2200,15 @@ class  get_l2_broadcast_domains():
             tmp_opposite_l2seg_num = get_l2_broadcast_domains.get_l2seg_count_on_if(self, tmp_opposite_if_array[0], tmp_opposite_if_array[1])
             if tmp_opposite_l2seg_num == 0:
                 #print(tmp_device_l2_directly_l3vport_array)
-                tmp_source_count = 0
-                tmp_target_count = 0
-                for tmp_l2name_count_array in l2name_count_array:
-                    #print(tmp_l2name_count_array)
-                    if device_name == tmp_l2name_count_array[0] and if_name == tmp_l2name_count_array[1]:
-                        tmp_source_count = tmp_l2name_count_array[2]
-                    # Bug fix: must compare iteration variable (tmp_l2name_count_array[1]) to opposite if name,
-                    # not the source if_name (which is constant in this loop). The previous form only matched
-                    # by accident when source/opposite ports happened to share the same name.
-                    if tmp_opposite_if_array[0] == tmp_l2name_count_array[0] and tmp_opposite_if_array[1] == tmp_l2name_count_array[1]:
-                        tmp_target_count = tmp_l2name_count_array[2]
-                #get opposite l2segment number and name
+                tmp_source_count = _l2name_count.get((device_name, if_name), 0)
+                tmp_target_count = _l2name_count.get((tmp_opposite_if_array[0], tmp_opposite_if_array[1]), 0)
+                #get opposite l2segment number and name (the last matching entry)
                 opposite_l2seg_name = ''
                 opposite_l2seg_num = 0
-                for na_device_l2_directly_l3vport_array in device_l2_directly_l3vport_array:
-                    if na_device_l2_directly_l3vport_array[0] == tmp_opposite_if_array[0] and na_device_l2_directly_l3vport_array[2][2]== tmp_opposite_if_array[1]:
-                        opposite_l2seg_num = na_device_l2_directly_l3vport_array[2][0]
-                        opposite_l2seg_name = na_device_l2_directly_l3vport_array[1]
+                _opposite_l3vports = _l3vport_by_port.get((tmp_opposite_if_array[0], tmp_opposite_if_array[1]))
+                if _opposite_l3vports:
+                    opposite_l2seg_num = _opposite_l3vports[-1][2][0]
+                    opposite_l2seg_name = _opposite_l3vports[-1][1]
 
                 #print('          + device_name,if_name -> ', device_name, if_name, tmp_source_count, tmp_device_l2_directly_l3vport_array[2][0], '    +++tmp_oppsite_if_array -> ', tmp_opposite_if_array, tmp_target_count, opposite_l2seg_num)
                 if tmp_source_count == 1 and tmp_target_count == 1 and opposite_l2seg_num != 0:
@@ -2152,7 +2225,7 @@ class  get_l2_broadcast_domains():
 
                 if opposite_l2seg_num == 0:
                     ### device_l2_directly_l3vport_array -> device_l2_other_array ###
-                    for tmp_device_l2_other_array in device_l2_other_array:
+                    for tmp_device_l2_other_array in _other_by_port.get((tmp_opposite_if_array[0], tmp_opposite_if_array[1]), []):
                         if tmp_device_l2_other_array[0] == tmp_opposite_if_array[0] and tmp_device_l2_other_array[2][2] == tmp_opposite_if_array[1]:
                             #print('### device_l2_directly_l3vport_array -> device_l2_other_array', tmp_opposite_if_array,tmp_device_l2_directly_l3vport_array[2][0], tmp_device_l2_other_array [2][0])
                             if (device_name, if_name) in self._port_l3vport_untag and not l2seg.is_untag(tmp_device_l2_directly_l3vport_array[1]):
@@ -2210,7 +2283,7 @@ class  get_l2_broadcast_domains():
                 # therefore from the L3 diagram.
                 if tmp_opposite_if_array is None or len(tmp_opposite_if_array) < 2:
                     continue
-                for tmp_tmp_device_l2_other_array in device_l2_other_array:
+                for tmp_tmp_device_l2_other_array in _other_by_port.get((tmp_opposite_if_array[0], tmp_opposite_if_array[1]), []):
                     if tmp_tmp_device_l2_other_array[0] == tmp_opposite_if_array[0] and tmp_tmp_device_l2_other_array[2][2] == tmp_opposite_if_array[1]:
                         l2_broadcast_group_array_3rd.append(sorted(list(set([tmp_device_l2_other_array[2][0], tmp_tmp_device_l2_other_array[2][0]]))))
                         break
@@ -2233,15 +2306,37 @@ class  get_l2_broadcast_domains():
         '''marge l2_broadcast_group_array'''
         marged_l2_broadcast_group_array = []
 
-        for tmp_l2_broadcast_group_array in l2_broadcast_group_array:
+        # Positions of the groups holding each number, so a group is only compared with
+        # the groups that share a number with it. The first merge into a group extends
+        # that group itself, so its new numbers are added to this index then.
+        _groups_with = None
+        if len({id(_group) for _group in l2_broadcast_group_array}) == len(l2_broadcast_group_array):
+            _groups_with = {}
+            for _gi, _group in enumerate(l2_broadcast_group_array):
+                for _num in _group:
+                    _gis = _groups_with.setdefault(_num, [])
+                    if not _gis or _gis[-1] != _gi:
+                        _gis.append(_gi)
+
+        for _gi, tmp_l2_broadcast_group_array in enumerate(l2_broadcast_group_array):
             #print('### tmp_l2_broadcast_group_array   ',tmp_l2_broadcast_group_array )
             tmp_marged_l2_broadcast_group_array = tmp_l2_broadcast_group_array
             for now_tmp_l2_broadcast_group_array in tmp_l2_broadcast_group_array:
+                if _groups_with is None:
+                    _candidates = l2_broadcast_group_array
+                else:
+                    _candidates = [l2_broadcast_group_array[_gj] for _gj in _groups_with.get(now_tmp_l2_broadcast_group_array, [])]
 
-                for tmp_tmp_l2_broadcast_group_array in l2_broadcast_group_array:
+                for tmp_tmp_l2_broadcast_group_array in _candidates:
                     if tmp_l2_broadcast_group_array != tmp_tmp_l2_broadcast_group_array and now_tmp_l2_broadcast_group_array in tmp_tmp_l2_broadcast_group_array:
                         if set(tmp_tmp_l2_broadcast_group_array ).issubset(tmp_marged_l2_broadcast_group_array) == False: # check if all value included
                             #print(tmp_marged_l2_broadcast_group_array , '  and  ' ,tmp_tmp_l2_broadcast_group_array)
+                            if _groups_with is not None and tmp_marged_l2_broadcast_group_array is tmp_l2_broadcast_group_array:
+                                for _num in tmp_tmp_l2_broadcast_group_array:
+                                    _gis = _groups_with.setdefault(_num, [])
+                                    if _gi not in _gis:
+                                        _gis.append(_gi)
+                                        _gis.sort()
                             tmp_marged_l2_broadcast_group_array.extend(tmp_tmp_l2_broadcast_group_array)
                             tmp_marged_l2_broadcast_group_array = sorted(list(set(tmp_marged_l2_broadcast_group_array)))
                             #print('    resuret  --> ',tmp_marged_l2_broadcast_group_array)
@@ -2253,37 +2348,38 @@ class  get_l2_broadcast_domains():
         marged_l2_broadcast_group_array = get_l2_broadcast_domains.get_unique_list(marged_l2_broadcast_group_array)
 
         '''make target_l2_broadcast_group_array'''
+        # Entries by broadcast domain number, each in the order of the list it comes from.
+        _bd_by_num = {}
+        for tmp_device_l2_boradcast_domain_array in device_l2_boradcast_domain_array:
+            for tmp_tmp_device_l2_boradcast_domain_array in tmp_device_l2_boradcast_domain_array:
+                _bd_by_num.setdefault(tmp_tmp_device_l2_boradcast_domain_array[0], []).append(tmp_tmp_device_l2_boradcast_domain_array)
+        _l3vport_by_num = {}
+        for tmp_device_l2_directly_l3vport_array in device_l2_directly_l3vport_array:
+            _l3vport_by_num.setdefault(tmp_device_l2_directly_l3vport_array[2][0], []).append(tmp_device_l2_directly_l3vport_array)
+        _other_by_num = {}
+        for tmp_device_l2_other_array in device_l2_other_array:
+            if 'L3' in tmp_device_l2_other_array[1]:
+                _other_by_num.setdefault(tmp_device_l2_other_array[2][0], []).append(tmp_device_l2_other_array)
+
         self.target_l2_broadcast_group_array = []
         for tmp_marged_l2_broadcast_group_array in marged_l2_broadcast_group_array:
-            # print(tmp_marged_l2_broadcast_group_array)
             tmp_target_l2_broadcast_group_array = []
             for tmp_tmp_marged_l2_broadcast_group_array in tmp_marged_l2_broadcast_group_array:
-                # print(tmp_tmp_marged_l2_broadcast_group_array)
 
                 #### run to self.device_l2_boradcast_domain_array ####
-                for tmp_device_l2_boradcast_domain_array in device_l2_boradcast_domain_array:
-                    # print(tmp_device_l2_boradcast_domain_array)
-                    for tmp_tmp_device_l2_boradcast_domain_array in tmp_device_l2_boradcast_domain_array:
-                        # print(tmp_tmp_device_l2_boradcast_domain_array)
-                        if tmp_tmp_device_l2_boradcast_domain_array[0] == tmp_tmp_marged_l2_broadcast_group_array:
-
-                            # L3IF CHECK
-                            for tmp_tmp_tmp_device_l2_boradcast_domain_array in tmp_tmp_device_l2_boradcast_domain_array[3]:
-                                if 'L3' in tmp_tmp_tmp_device_l2_boradcast_domain_array[3]:
-                                    # print(tmp_tmp_device_l2_boradcast_domain_array )
-                                    tmp_target_l2_broadcast_group_array.append([tmp_tmp_device_l2_boradcast_domain_array[1], tmp_tmp_tmp_device_l2_boradcast_domain_array[1]])  # print([tmp_tmp_device_l2_boradcast_domain_array[1],tmp_tmp_tmp_device_l2_boradcast_domain_array[1]])
+                for tmp_tmp_device_l2_boradcast_domain_array in _bd_by_num.get(tmp_tmp_marged_l2_broadcast_group_array, []):
+                    # L3IF CHECK
+                    for tmp_tmp_tmp_device_l2_boradcast_domain_array in tmp_tmp_device_l2_boradcast_domain_array[3]:
+                        if 'L3' in tmp_tmp_tmp_device_l2_boradcast_domain_array[3]:
+                            tmp_target_l2_broadcast_group_array.append([tmp_tmp_device_l2_boradcast_domain_array[1], tmp_tmp_tmp_device_l2_boradcast_domain_array[1]])
 
                 #### run to self.device_l2_directly_l3vport_array ####
-                for tmp_device_l2_directly_l3vport_array in device_l2_directly_l3vport_array:
-                    if tmp_device_l2_directly_l3vport_array[2][0] == tmp_tmp_marged_l2_broadcast_group_array:
-                        #print([tmp_device_l2_directly_l3vport_array[0], tmp_device_l2_directly_l3vport_array[2][3]])
-                        tmp_target_l2_broadcast_group_array.append([tmp_device_l2_directly_l3vport_array[0], tmp_device_l2_directly_l3vport_array[2][3]])
+                for tmp_device_l2_directly_l3vport_array in _l3vport_by_num.get(tmp_tmp_marged_l2_broadcast_group_array, []):
+                    tmp_target_l2_broadcast_group_array.append([tmp_device_l2_directly_l3vport_array[0], tmp_device_l2_directly_l3vport_array[2][3]])
 
                 #### run to self.device_l2_other_array ####
-                for tmp_device_l2_other_array in device_l2_other_array:
-                    if 'L3' in tmp_device_l2_other_array[1] and tmp_device_l2_other_array[2][0] == tmp_tmp_marged_l2_broadcast_group_array:
-                        # print([tmp_device_l2_other_array[0], tmp_device_l2_other_array[2][2]])
-                        tmp_target_l2_broadcast_group_array.append([tmp_device_l2_other_array[0], tmp_device_l2_other_array[2][2]])
+                for tmp_device_l2_other_array in _other_by_num.get(tmp_tmp_marged_l2_broadcast_group_array, []):
+                    tmp_target_l2_broadcast_group_array.append([tmp_device_l2_other_array[0], tmp_device_l2_other_array[2][2]])
 
             #print([tmp_marged_l2_broadcast_group_array, ns_def.get_l2_broadcast_domains.get_unique_list(tmp_target_l2_broadcast_group_array)])
             self.target_l2_broadcast_group_array.append([tmp_marged_l2_broadcast_group_array, get_l2_broadcast_domains.get_unique_list(tmp_target_l2_broadcast_group_array)])
@@ -2304,17 +2400,47 @@ class  get_l2_broadcast_domains():
 
     def get_port_l2seg_name(self, device_name, if_name, l2seg_name):
         '''The name the physical port itself carries for the device-level segment l2seg_name.'''
-        _found = l2seg.find_by_base(self._port_l2seg_index.get((device_name, if_name), []), l2seg_name)
+        _by_base = getattr(self, '_port_l2seg_by_base', None)
+        if _by_base is None:
+            _found = l2seg.find_by_base(self._port_l2seg_index.get((device_name, if_name), []), l2seg_name)
+        else:
+            _found = _by_base.get((device_name, if_name), {}).get(l2seg.base_name(l2seg_name))
         return l2seg_name if _found is None else _found
 
     def port_has_untag(self, device_name, if_name):
-        return any(l2seg.is_untag(_name) for _name in self._port_l2seg_index.get((device_name, if_name), []))
+        _untag = getattr(self, '_port_has_untag', None)
+        if _untag is None:
+            return any(l2seg.is_untag(_name) for _name in self._port_l2seg_index.get((device_name, if_name), []))
+        return (device_name, if_name) in _untag
 
     def get_unique_list(seq):
-        seen = []
-        return [x for x in seq if x not in seen and not seen.append(x)]
+        # Keeps the first of equal items like a linear search would, but finds
+        # repeats through a hashable key; items that cannot be hashed are
+        # compared with the kept items as before.
+        result = []
+        keys = set()
+        unhashable = []
+        for x in seq:
+            try:
+                key = _unique_key(x)
+                hash(key)
+            except TypeError:
+                if x not in result:
+                    result.append(x)
+                    unhashable.append(x)
+                continue
+            if key not in keys and x not in unhashable:
+                keys.add(key)
+                result.append(x)
+        return result
 
     def get_l2seg_count_on_if(self,device_name,if_name):
+        _index = getattr(self, '_l2seg_count_by_port', None)
+        if _index is not None and _index[0] is self.update_l2_table_array:
+            try:
+                return _index[1].get((device_name, if_name))
+            except TypeError:
+                pass
         for tmp_update_l2_table_array in self.update_l2_table_array:
             if device_name == tmp_update_l2_table_array[1] and if_name == tmp_update_l2_table_array[3]:
                 if tmp_update_l2_table_array[6] != '':
@@ -2323,6 +2449,17 @@ class  get_l2_broadcast_domains():
                     return (0)
 
     def get_opposite_if(self,device_name,if_name):
+        _index = getattr(self, '_opposite_if_by_port', None)
+        if _index is not None and _index[0] is self.position_line_tuple:
+            try:
+                _found = _index[1].get((device_name, if_name))
+            except TypeError:
+                _found = None
+            else:
+                if _found is not None:
+                    return [_found[0], _found[1]]
+                if _index[2]:
+                    return None
         for tmp_position_line_tuple in self.position_line_tuple:
             if tmp_position_line_tuple[0] != 1 and tmp_position_line_tuple[0] != 2:
                 #print(self.position_line_tuple)
@@ -2367,29 +2504,35 @@ class  get_l2_broadcast_domains():
         return (tmp_l2_directly_l3vport_array)
 
     def get_broadcast_domain(self):
+        unique_l2names = {}
+        for tmp_device_unique_l2name_array in self.device_unique_l2name_array:
+            unique_l2names.setdefault(tmp_device_unique_l2name_array[0], tmp_device_unique_l2name_array[1])
+        rows_by_device = {}
+        for tmp_update_l2_table_array in self.update_l2_table_array:
+            if tmp_update_l2_table_array[6] != '':
+                rows_by_device.setdefault(tmp_update_l2_table_array[1], []).append(tmp_update_l2_table_array)
+
         return_master_boradcast_domain_array = []
         for tmp_all_shape_list_array in self.all_shape_list_array:
-            ###get target device l2 array
+            # Rows of this device by the segment names in column 6, in table
+            # order, so each segment does not scan the whole L2 table.
+            rows_by_segment = {}
+            for tmp_update_l2_table_array in rows_by_device.get(tmp_all_shape_list_array, []):
+                for seg in dict.fromkeys(tmp_update_l2_table_array[6].split(',')):
+                    rows_by_segment.setdefault(seg, []).append(tmp_update_l2_table_array)
+
             tmp_boradcast_domain_array = []
-            target_l2name_array = []
-            for tmp_device_unique_l2name_array in self.device_unique_l2name_array:
-                if tmp_device_unique_l2name_array[0] == tmp_all_shape_list_array:
-                    target_l2name_array  = tmp_device_unique_l2name_array[1]
-                    break
-
             ###get per l2 line of ls segment
-            for tmp_target_l2name_array in target_l2name_array:
+            for tmp_target_l2name_array in unique_l2names.get(tmp_all_shape_list_array, []):
                 tmp_master_boradcast_domain_array = []
-                for tmp_update_l2_table_array in self.update_l2_table_array:
-                    if tmp_update_l2_table_array[1] == tmp_all_shape_list_array and tmp_update_l2_table_array[6] != '' and tmp_target_l2name_array in tmp_update_l2_table_array[6].split(','):
-                        if tmp_update_l2_table_array[5] != '':
-                            tmp_master_boradcast_domain_array.append(['L2VPORT-L2SEG',tmp_update_l2_table_array[5],tmp_target_l2name_array,tmp_update_l2_table_array[4],'L2SEG'])
-                            if tmp_update_l2_table_array[3] != '':
-                                tmp_master_boradcast_domain_array.append(['L2IF-L2VPORT', tmp_update_l2_table_array[3], tmp_update_l2_table_array[5],tmp_update_l2_table_array[2],tmp_update_l2_table_array[4]])
-                        else:
-
-                            if tmp_update_l2_table_array[3] != '':
-                                tmp_master_boradcast_domain_array.append(['L2IF-L2SEG', tmp_update_l2_table_array[3], tmp_target_l2name_array,tmp_update_l2_table_array[2],'L2SEG'])
+                for tmp_update_l2_table_array in rows_by_segment.get(tmp_target_l2name_array, []):
+                    if tmp_update_l2_table_array[5] != '':
+                        tmp_master_boradcast_domain_array.append(['L2VPORT-L2SEG',tmp_update_l2_table_array[5],tmp_target_l2name_array,tmp_update_l2_table_array[4],'L2SEG'])
+                        if tmp_update_l2_table_array[3] != '':
+                            tmp_master_boradcast_domain_array.append(['L2IF-L2VPORT', tmp_update_l2_table_array[3], tmp_update_l2_table_array[5],tmp_update_l2_table_array[2],tmp_update_l2_table_array[4]])
+                    else:
+                        if tmp_update_l2_table_array[3] != '':
+                            tmp_master_boradcast_domain_array.append(['L2IF-L2SEG', tmp_update_l2_table_array[3], tmp_target_l2name_array,tmp_update_l2_table_array[2],'L2SEG'])
 
                 tmp_boradcast_domain_array.append([self.local_boradcast_domain_num,tmp_all_shape_list_array,tmp_target_l2name_array,tmp_master_boradcast_domain_array])
                 self.local_boradcast_domain_num += 1
