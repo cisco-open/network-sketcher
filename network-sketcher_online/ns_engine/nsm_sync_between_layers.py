@@ -499,7 +499,9 @@ def l1_master_device_and_line_sync_with_l2l3_master(self):
     for item in original_master_l2_table_array:
         if item[1][3] != '':  # Port Name column is not empty
             key = (item[1][0], item[1][1], item[1][3])  # (Area, Device Name, Port Name)
-            original_l2_with_port[key] = item[1]
+            # A physical port can have several rows (subinterfaces bound directly
+            # to it), so keep every row of a key, in table order.
+            original_l2_with_port.setdefault(key, []).append(item[1])
         else:
             # Store entries with empty Port Name separately
             original_l2_without_port.append(item[1])
@@ -511,13 +513,15 @@ def l1_master_device_and_line_sync_with_l2l3_master(self):
         key = (recreate_item[1][0], recreate_item[1][1], recreate_item[1][3])
 
         if key in original_l2_with_port:
-            # Use original data (preserves user modifications)
-            original_data = original_l2_with_port[key]
+            # Use original data (preserves user modifications). Each re-created
+            # row takes one original row of its port; any left over are added below.
+            original_data = original_l2_with_port[key].pop(0)
             if_value = nsm_def.get_if_value(original_data[3])
             portname = str(nsm_def.split_portname(original_data[3])[0])
             result = original_data[:8] + [if_value, portname]
             new_master_l2_table_array.append(result)
-            del original_l2_with_port[key]  # Mark as processed
+            if not original_l2_with_port[key]:
+                del original_l2_with_port[key]  # Mark as processed
         else:
             # Use re-created data (new entry)
             if_value = nsm_def.get_if_value(recreate_item[1][3])
@@ -535,7 +539,7 @@ def l1_master_device_and_line_sync_with_l2l3_master(self):
 
     # ★★★ FIX 2: Add unmatched original entries (not re-created, Port Name != '') ★★★
     # Filter out orphans whose device no longer exists in POSITION_SHAPE.
-    for original_data in original_l2_with_port.values():
+    for original_data in [row for rows in original_l2_with_port.values() for row in rows]:
         if (original_data[0], original_data[1]) not in valid_devices:
             continue  # Drop orphan row from deleted device
         if_value = nsm_def.get_if_value(original_data[3])
